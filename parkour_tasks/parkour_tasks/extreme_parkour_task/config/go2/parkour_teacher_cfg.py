@@ -142,6 +142,10 @@ def unitree_go2_teacher_parkour_env_cfg(
         for key, sub in terrain_gen.sub_terrains.items():
             if key in train_props:
                 sub.proportion = train_props[key]
+            if key == "parkour_gap":
+                sub.gap_depth = (0.75, 1.0)
+            elif key == "parkour":
+                sub.pit_depth = (0.75, 1.0)
 
     scene_cfg = SceneCfg(
         num_envs=num_envs,

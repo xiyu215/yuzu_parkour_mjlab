@@ -201,8 +201,8 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         terms["reward_waypoint"] = RewardTermCfg(func=rewards.reward_waypoint, weight=0.4)
         terms["reward_action_limit"] = RewardTermCfg(
             func=rewards.reward_action_limit,
-            weight=-0.2,
-            params={"limit": 4.0},
+            weight=-0.1,
+            params={"limit": 4.4},
         )
         terms["reward_excess_speed"] = RewardTermCfg(
             func=rewards.reward_excess_speed,
@@ -211,7 +211,17 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
                 "asset_cfg": SceneEntityCfg("robot"),
                 "parkour_name": "base_parkour",
                 "speed_margin": 0.5,
-                "min_cap": 1.35,
+                "min_cap": 1.55,
+            },
+        )
+        terms["reward_feet_in_gap"] = RewardTermCfg(
+            func=rewards.reward_feet_in_gap,
+            weight=-10.0,
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "parkour_name": "base_parkour",
+                "gap_z_thresh": -0.15,
+                "pit_z_thresh": -0.40,
             },
         )
     return terms

@@ -161,11 +161,14 @@ def reward_lin_vel_z(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
     parkour_event: ParkourEvent = env.parkour_manager.get_term(parkour_name)
-    terrain_names = parkour_event.env_per_terrain_name
+    terrain_names = parkour_event.env_per_terrain_name[:, -1]
     asset: Entity = env.scene[asset_cfg.name]
     rew = torch.square(asset.data.root_link_lin_vel_b[:, 2])
-    not_flat = torch.from_numpy((terrain_names != "parkour_flat")[:, -1]).to(env.device)
-    rew = torch.where(not_flat, rew * 0.5, rew)
+    not_flat = torch.from_numpy(terrain_names != "parkour_flat").to(env.device)
+    is_gap = torch.from_numpy(terrain_names == "parkour_gap").to(env.device)
+    # Keep strict vertical-velocity penalty on flat, relax on general parkour, and zero on gap to encourage crisp jumping.
+    rew = torch.where(not_flat, rew * 0.25, rew)
+    rew = torch.where(is_gap, torch.zeros_like(rew), rew)
     return rew
 
 
@@ -288,3 +291,32 @@ def reward_excess_speed(
     cap = torch.clamp(command_vel + speed_margin, min=min_cap)
     excess = torch.clamp(proj_vel - cap, min=0.0)
     return torch.square(excess)
+
+
+class reward_feet_in_gap(ManagerTermBase):
+    """Heavily penalizes feet descending into gaps (parkour_gap) or pits (parkour stepping stones)."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ParkourManagerBasedRlEnv):
+        self.cfg = cfg
+        super().__init__(env)
+        self.asset: Entity = env.scene[cfg.params["asset_cfg"].name]
+        self.parkour_event: ParkourEvent = env.parkour_manager.get_term(cfg.params["parkour_name"])
+        site_ids, _ = self.asset.find_sites(("FL_foot", "FR_foot", "RL_foot", "RR_foot"))
+        self._foot_site_ids = torch.tensor(site_ids, device=self.device, dtype=torch.long)
+
+    def __call__(
+        self,
+        env: ParkourManagerBasedRlEnv,
+        asset_cfg: SceneEntityCfg,
+        parkour_name: str,
+        gap_z_thresh: float = -0.15,
+        pit_z_thresh: float = -0.40,
+    ) -> torch.Tensor:
+        del env, asset_cfg, parkour_name
+        foot_z = self.asset.data.site_pos_w[:, self._foot_site_ids, 2]
+        terrain_names = self.parkour_event.env_per_terrain_name[:, -1]
+        is_gap = torch.from_numpy(terrain_names == "parkour_gap").to(self.device)[:, None]
+        is_pit = torch.from_numpy(terrain_names == "parkour").to(self.device)[:, None]
+        in_gap = is_gap & (foot_z < gap_z_thresh)
+        in_pit = is_pit & (foot_z < pit_z_thresh)
+        return torch.sum((in_gap | in_pit).float(), dim=-1)

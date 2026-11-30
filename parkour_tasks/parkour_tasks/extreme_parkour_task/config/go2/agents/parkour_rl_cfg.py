@@ -70,7 +70,7 @@ class ParkourRslRlPpoAlgorithmCfg:
     value_loss_coef: float = 1.0
     use_clipped_value_loss: bool = True
     clip_param: float = 0.2
-    entropy_coef: float = 0.002
+    entropy_coef: float = 0.0035
     desired_kl: float = 0.01
     num_learning_epochs: int = 5
     num_mini_batches: int = 4
