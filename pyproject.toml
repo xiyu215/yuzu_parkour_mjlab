@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "yuzu-parkour-mjlab"
+version = "0.1.0"
+description = "Extreme Parkour with LP-ACRL ported from IsaacLab to mjlab (MuJoCo Warp)."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.entry-points."mjlab.tasks"]
+parkour_tasks = "parkour_tasks"
+
+[tool.setuptools.packages.find]
+where = [".", "parkour_tasks"]
+include = ["parkour_mjlab*", "parkour_tasks*"]
