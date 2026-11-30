@@ -10,7 +10,7 @@ from mjlab.entity import Entity
 from mjlab.utils.lab_api.math import wrap_to_pi
 from mjlab.managers.manager_base import ManagerTermBase
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from mjlab.sensor import ContactSensor
+from mjlab.sensor import ContactSensor, RayCastSensor
 from parkour_mjlab.envs.mdp.parkours import ParkourEvent
 
 if TYPE_CHECKING:
@@ -113,6 +113,33 @@ def reward_ang_vel_xy(
     return torch.sum(torch.square(asset.data.root_link_ang_vel_b[:, :2]), dim=1)
 
 
+def _build_corridor_ray_mask(
+    ray_sensor: RayCastSensor,
+    device: str | torch.device,
+    x_range: tuple[float, float] = (-0.30, 0.90),
+    y_half_width: float = 0.30,
+) -> torch.Tensor:
+    """Boolean mask selecting overhead height_scanner rays along the robot's forward center corridor."""
+    local_offsets, _ = ray_sensor.cfg.pattern.generate_rays(None, str(device))
+    mask = (
+        (local_offsets[:, 0] >= x_range[0] - 1e-4)
+        & (local_offsets[:, 0] <= x_range[1] + 1e-4)
+        & (torch.abs(local_offsets[:, 1]) <= y_half_width + 1e-4)
+    )
+    if not torch.any(mask):
+        mask = torch.ones(local_offsets.shape[0], dtype=torch.bool, device=local_offsets.device)
+    return mask.to(device=device)
+
+
+def _min_corridor_terrain_z(ray_sensor: RayCastSensor, corridor_mask: torch.Tensor) -> torch.Tensor:
+    """Minimum terrain height (world Z) inside the robot's center corridor; missed rays count as deep drop."""
+    data = ray_sensor.data
+    hit_z = data.hit_pos_w[:, corridor_mask, 2]
+    miss = data.distances[:, corridor_mask] < 0.0
+    eff_z = torch.where(miss, torch.full_like(hit_z, -2.0), hit_z)
+    return torch.min(eff_z, dim=1).values
+
+
 class reward_action_rate(ManagerTermBase):
     def __init__(self, cfg: RewardTermCfg, env: ParkourManagerBasedRlEnv):
         self.cfg = cfg
@@ -121,15 +148,43 @@ class reward_action_rate(ManagerTermBase):
         self.previous_actions = torch.zeros(
             env.num_envs, 2, asset.num_joints, dtype=torch.float32, device=self.device
         )
+        self.parkour_event: ParkourEvent | None = (
+            env.parkour_manager.get_term(cfg.params["parkour_name"])
+            if "parkour_name" in cfg.params
+            else None
+        )
+        ray_name = cfg.params.get("ray_sensor_name")
+        self.ray_sensor: RayCastSensor | None = (
+            env.scene[ray_name] if ray_name and ray_name in env.scene.sensors else None
+        )
+        self._corridor_mask: torch.Tensor | None = (
+            _build_corridor_ray_mask(self.ray_sensor, self.device)
+            if self.ray_sensor is not None
+            else None
+        )
 
     def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
         self.previous_actions[env_ids, :, :] = 0.0
 
-    def __call__(self, env: ParkourManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
-        del asset_cfg
+    def __call__(
+        self,
+        env: ParkourManagerBasedRlEnv,
+        asset_cfg: SceneEntityCfg,
+        parkour_name: str | None = None,
+        ray_sensor_name: str | None = None,
+        gap_scale: float = 0.3,
+        gap_z_thresh: float = -0.18,
+    ) -> torch.Tensor:
+        del asset_cfg, parkour_name, ray_sensor_name
         self.previous_actions[:, 0, :] = self.previous_actions[:, 1, :]
         self.previous_actions[:, 1, :] = env.action_manager.get_term("joint_pos").raw_actions
-        return torch.norm(self.previous_actions[:, 1, :] - self.previous_actions[:, 0, :], dim=1)
+        rew = torch.norm(self.previous_actions[:, 1, :] - self.previous_actions[:, 0, :], dim=1)
+        if self.parkour_event is not None and self.ray_sensor is not None and self._corridor_mask is not None:
+            terrain_names = self.parkour_event.env_per_terrain_name[:, -1]
+            is_gap = torch.from_numpy(terrain_names == "parkour_gap").to(self.device)
+            near_gap = is_gap & (_min_corridor_terrain_z(self.ray_sensor, self._corridor_mask) < gap_z_thresh)
+            rew = torch.where(near_gap, rew * gap_scale, rew)
+        return rew
 
 
 class reward_dof_acc(ManagerTermBase):
@@ -155,35 +210,79 @@ class reward_dof_acc(ManagerTermBase):
         )
 
 
-def reward_lin_vel_z(
-    env: ParkourManagerBasedRlEnv,
-    parkour_name: str,
-    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
-) -> torch.Tensor:
-    parkour_event: ParkourEvent = env.parkour_manager.get_term(parkour_name)
-    terrain_names = parkour_event.env_per_terrain_name[:, -1]
-    asset: Entity = env.scene[asset_cfg.name]
-    rew = torch.square(asset.data.root_link_lin_vel_b[:, 2])
-    not_flat = torch.from_numpy(terrain_names != "parkour_flat").to(env.device)
-    is_gap = torch.from_numpy(terrain_names == "parkour_gap").to(env.device)
-    # Keep strict vertical-velocity penalty on flat, relax on general parkour, and zero on gap to encourage crisp jumping.
-    rew = torch.where(not_flat, rew * 0.25, rew)
-    rew = torch.where(is_gap, torch.zeros_like(rew), rew)
-    return rew
+class reward_lin_vel_z(ManagerTermBase):
+    """Spatially aware vertical-velocity penalty: strict on flat segments, relaxed only near gaps/pits."""
+
+    def __init__(self, cfg: RewardTermCfg, env: ParkourManagerBasedRlEnv):
+        self.cfg = cfg
+        super().__init__(env)
+        self.asset: Entity = env.scene[cfg.params["asset_cfg"].name]
+        self.parkour_event: ParkourEvent = env.parkour_manager.get_term(cfg.params["parkour_name"])
+        ray_name = cfg.params.get("ray_sensor_name", "height_scanner")
+        self.ray_sensor: RayCastSensor | None = (
+            env.scene[ray_name] if ray_name in env.scene.sensors else None
+        )
+        self._corridor_mask: torch.Tensor | None = (
+            _build_corridor_ray_mask(self.ray_sensor, self.device)
+            if self.ray_sensor is not None
+            else None
+        )
+
+    def __call__(
+        self,
+        env: ParkourManagerBasedRlEnv,
+        parkour_name: str,
+        asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        ray_sensor_name: str = "height_scanner",
+        gap_z_thresh: float = -0.18,
+        pit_z_thresh: float = -0.38,
+    ) -> torch.Tensor:
+        del env, parkour_name, asset_cfg, ray_sensor_name
+        terrain_names = self.parkour_event.env_per_terrain_name[:, -1]
+        base_rew = torch.square(self.asset.data.root_link_lin_vel_b[:, 2])
+
+        is_gap = torch.from_numpy(terrain_names == "parkour_gap").to(self.device)
+        is_stones = torch.from_numpy(terrain_names == "parkour").to(self.device)
+        is_step_or_hurdle = torch.from_numpy(
+            (terrain_names == "parkour_step") | (terrain_names == "parkour_hurdle")
+        ).to(self.device)
+
+        # Default multiplier is 1.0 (strict trotting on flat ground and flat runways).
+        scale = torch.ones_like(base_rew)
+        # Restore original 0.5 on hurdle/step so descending steps stays controlled.
+        scale = torch.where(is_step_or_hurdle, torch.full_like(scale, 0.5), scale)
+
+        if self.ray_sensor is not None and self._corridor_mask is not None:
+            min_z = _min_corridor_terrain_z(self.ray_sensor, self._corridor_mask)
+            # On parkour_gap: 1.0 on flat runway, 0.0 ONLY when a gap is in the forward center corridor.
+            near_gap = is_gap & (min_z < gap_z_thresh)
+            scale = torch.where(near_gap, torch.zeros_like(scale), scale)
+            # On stepping stones: 0.6 on inclined stone (suppress hopping), 0.2 only when crossing a pit.
+            near_pit = is_stones & (min_z < pit_z_thresh)
+            scale = torch.where(is_stones, torch.full_like(scale, 0.6), scale)
+            scale = torch.where(near_pit, torch.full_like(scale, 0.2), scale)
+        else:
+            scale = torch.where(is_gap, torch.zeros_like(scale), scale)
+            scale = torch.where(is_stones, torch.full_like(scale, 0.5), scale)
+
+        return base_rew * scale
 
 
 def reward_orientation(
     env: ParkourManagerBasedRlEnv,
     parkour_name: str,
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    parkour_deadzone: float = 0.18,
+    parkour_scale: float = 1.5,
 ) -> torch.Tensor:
+    """Flat orientation penalty plus ~25-deg deadzone anti-flip penalty on parkour terrains."""
     parkour_event: ParkourEvent = env.parkour_manager.get_term(parkour_name)
     terrain_names = parkour_event.env_per_terrain_name
     asset: Entity = env.scene[asset_cfg.name]
-    rew = torch.sum(torch.square(asset.data.projected_gravity_b[:, :2]), dim=1)
+    tilt_sq = torch.sum(torch.square(asset.data.projected_gravity_b[:, :2]), dim=1)
     not_flat = torch.from_numpy((terrain_names != "parkour_flat")[:, -1]).to(env.device)
-    rew = torch.where(not_flat, torch.zeros_like(rew), rew)
-    return rew
+    parkour_pen = torch.clamp(tilt_sq - parkour_deadzone, min=0.0) * parkour_scale
+    return torch.where(not_flat, parkour_pen, tilt_sq)
 
 
 def reward_feet_stumble(

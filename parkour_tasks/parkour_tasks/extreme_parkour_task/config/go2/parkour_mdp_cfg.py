@@ -159,7 +159,13 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         "reward_action_rate": RewardTermCfg(
             func=rewards.reward_action_rate,
             weight=-0.1,
-            params={"asset_cfg": SceneEntityCfg("robot")},
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "parkour_name": "base_parkour",
+                "ray_sensor_name": "height_scanner",
+                "gap_scale": 0.3,
+                "gap_z_thresh": -0.18,
+            },
         ),
         "reward_dof_acc": RewardTermCfg(
             func=rewards.reward_dof_acc,
@@ -169,7 +175,13 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         "reward_lin_vel_z": RewardTermCfg(
             func=rewards.reward_lin_vel_z,
             weight=-1.0,
-            params={"asset_cfg": SceneEntityCfg("robot"), "parkour_name": "base_parkour"},
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "parkour_name": "base_parkour",
+                "ray_sensor_name": "height_scanner",
+                "gap_z_thresh": -0.18,
+                "pit_z_thresh": -0.38,
+            },
         ),
         "reward_orientation": RewardTermCfg(
             func=rewards.reward_orientation,
@@ -201,8 +213,8 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         terms["reward_waypoint"] = RewardTermCfg(func=rewards.reward_waypoint, weight=0.4)
         terms["reward_action_limit"] = RewardTermCfg(
             func=rewards.reward_action_limit,
-            weight=-0.1,
-            params={"limit": 4.4},
+            weight=-0.05,
+            params={"limit": 4.7},
         )
         terms["reward_excess_speed"] = RewardTermCfg(
             func=rewards.reward_excess_speed,
@@ -216,7 +228,7 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         )
         terms["reward_feet_in_gap"] = RewardTermCfg(
             func=rewards.reward_feet_in_gap,
-            weight=-10.0,
+            weight=-6.0,
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
                 "parkour_name": "base_parkour",

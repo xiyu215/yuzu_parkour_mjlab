@@ -129,14 +129,13 @@ def unitree_go2_teacher_parkour_env_cfg(
             else:
                 sub.proportion = 0.0
     else:
-        # Training: allocate more columns to the two hardest terrains (gap & stepping stones)
-        # while keeping 10% flat for clean posture/velocity grounding.
+        # Training: allocate 25% gap + 15% flat for crisp gap jumping without losing clean flat trotting.
         train_props = {
             "parkour_gap": 0.25,
-            "parkour": 0.25,
+            "parkour": 0.20,
             "parkour_step": 0.20,
             "parkour_hurdle": 0.20,
-            "parkour_flat": 0.10,
+            "parkour_flat": 0.15,
             "parkour_demo": 0.0,
         }
         for key, sub in terrain_gen.sub_terrains.items():
@@ -163,6 +162,8 @@ def unitree_go2_teacher_parkour_env_cfg(
     commands = make_commands_cfg()
     if eval_mode or play:
         commands["base_velocity"].resampling_time_range = (60.0, 60.0)
+    else:
+        commands["base_velocity"].ranges.lin_vel_x = (0.3, 1.0)
 
     cfg = ParkourManagerBasedRlEnvCfg(
         decimation=10,
