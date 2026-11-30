@@ -140,12 +140,24 @@ class ParkourEvent(ParkourTerm):
 
         if self.cfg.enable_distance_level_curriculum:
             threshold = self.env.command_manager.get_command("base_velocity")[env_ids, 0] * self.episode_length_s
-            move_up = self.dis_to_start_pos[env_ids] > 0.8 * threshold
-            move_down = self.dis_to_start_pos[env_ids] < 0.4 * threshold
+            completed = self.cur_goal_idx[env_ids] >= self.num_goals
+            move_up = completed | (self.dis_to_start_pos[env_ids] > 0.8 * threshold)
+            move_down = (~completed) & (self.dis_to_start_pos[env_ids] < 0.4 * threshold) & (
+                self.cur_goal_idx[env_ids] < (self.num_goals // 2)
+            )
             self.terrain.terrain_levels[env_ids] += 1 * move_up.long() - 1 * move_down.long()
+            max_lv = self.terrain.max_terrain_level
+            hard_lo = max(max_lv - 3, 0)
+            rand_all = torch.randint_like(self.terrain.terrain_levels[env_ids], max_lv)
+            rand_hard = torch.randint(
+                hard_lo, max_lv, self.terrain.terrain_levels[env_ids].shape,
+                device=self.device, dtype=self.terrain.terrain_levels.dtype,
+            )
+            keep_hard = torch.rand(len(env_ids), device=self.device) < 0.5
+            wrap_level = torch.where(keep_hard, rand_hard, rand_all)
             self.terrain.terrain_levels[env_ids] = torch.where(
-                self.terrain.terrain_levels[env_ids] >= self.terrain.max_terrain_level,
-                torch.randint_like(self.terrain.terrain_levels[env_ids], self.terrain.max_terrain_level),
+                self.terrain.terrain_levels[env_ids] >= max_lv,
+                wrap_level,
                 torch.clip(self.terrain.terrain_levels[env_ids], 0),
             )
 

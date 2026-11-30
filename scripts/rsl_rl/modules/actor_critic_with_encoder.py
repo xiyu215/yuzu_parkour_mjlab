@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 from typing import Optional
+import math
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
@@ -134,6 +135,8 @@ class ActorCriticRMA(nn.Module):
         activation="elu",
         init_noise_std=1.0,
         noise_std_type: str = "scalar",
+        min_noise_std: float = 0.05,
+        max_noise_std: float = 1.0,
         **kwargs,
     ):
         super(ActorCriticRMA, self).__init__()
@@ -170,12 +173,15 @@ class ActorCriticRMA(nn.Module):
         print(f"Critic MLP: {self.critic}")
 
         self.noise_std_type = noise_std_type
+        self.min_noise_std = float(min_noise_std)
+        self.max_noise_std = float(max_noise_std)
         if self.noise_std_type == "scalar":
             self.std = nn.Parameter(init_noise_std * torch.ones(num_actions))
         elif self.noise_std_type == "log":
             self.log_std = nn.Parameter(torch.log(init_noise_std * torch.ones(num_actions)))
         else:
             raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
+        self.clamp_std()
 
         self.distribution = None
         Normal.set_default_validate_args = False
@@ -204,12 +210,22 @@ class ActorCriticRMA(nn.Module):
     def entropy(self):
         return self.distribution.entropy().sum(dim=-1)
 
+    def clamp_std(self):
+        with torch.no_grad():
+            if self.noise_std_type == "scalar":
+                self.std.clamp_(min=self.min_noise_std, max=self.max_noise_std)
+            elif self.noise_std_type == "log":
+                self.log_std.clamp_(
+                    min=math.log(self.min_noise_std),
+                    max=math.log(self.max_noise_std),
+                )
+
     def update_distribution(self, observations, hist_encoding):
         mean = self.actor(observations, hist_encoding)
         if self.noise_std_type == "scalar":
-            std = mean*0. + self.std
+            std = mean*0. + torch.clamp(self.std, min=self.min_noise_std, max=self.max_noise_std)
         elif self.noise_std_type == "log":
-            std = torch.exp(self.log_std).expand_as(mean)
+            std = torch.exp(self.log_std).clamp(min=self.min_noise_std, max=self.max_noise_std).expand_as(mean)
         else:
             raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
         self.distribution = Normal(mean, std)
@@ -231,4 +247,5 @@ class ActorCriticRMA(nn.Module):
 
     def load_state_dict(self, state_dict, strict=True):
         super().load_state_dict(state_dict, strict=strict)
+        self.clamp_std()
         return True

@@ -23,6 +23,9 @@ class DelayedJointPositionAction(JointPositionAction):
         self._action_history_buf = torch.zeros(
             self.num_envs, cfg.history_length, self._num_targets, device=self.device, dtype=torch.float32
         )
+        self._unclipped_actions = torch.zeros(
+            self.num_envs, self._num_targets, device=self.device, dtype=torch.float32
+        )
         self._delay_update_global_steps = max(int(cfg.delay_update_global_steps), 1)
         self._action_delay_steps = list(cfg.action_delay_steps)
         self._use_delay = bool(cfg.use_delay)
@@ -35,24 +38,29 @@ class DelayedJointPositionAction(JointPositionAction):
                 self.delay = torch.tensor(
                     self._action_delay_steps.pop(0), device=self.device, dtype=torch.long
                 )
+        self._unclipped_actions[:] = actions
+        if self.cfg.clip is not None:
+            clipped = torch.clamp(actions, min=self._clip[:, :, 0], max=self._clip[:, :, 1])
+        else:
+            clipped = actions
         self._action_history_buf = torch.cat(
-            [self._action_history_buf[:, 1:].clone(), actions[:, None, :].clone()], dim=1
+            [self._action_history_buf[:, 1:].clone(), clipped[:, None, :].clone()], dim=1
         )
         idx = int(-1 - self.delay.item())
         if self._use_delay:
             self._raw_actions[:] = self._action_history_buf[:, idx]
         else:
-            self._raw_actions[:] = actions
-
-        if self.cfg.clip is not None:
-            self._raw_actions = torch.clamp(
-                self._raw_actions, min=self._clip[:, :, 0], max=self._clip[:, :, 1]
-            )
+            self._raw_actions[:] = clipped
         self._processed_actions = self._raw_actions * self._scale + self._offset
 
     def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
         self._raw_actions[env_ids] = 0.0
+        self._unclipped_actions[env_ids] = 0.0
         self._action_history_buf[env_ids, :, :] = 0.0
+
+    @property
+    def unclipped_actions(self) -> torch.Tensor:
+        return self._unclipped_actions
 
     @property
     def raw_actions(self) -> torch.Tensor:

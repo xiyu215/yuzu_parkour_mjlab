@@ -29,6 +29,8 @@ class ParkourRslRlActorCfg:
 class ParkourRslRlPpoActorCriticCfg:
     class_name: str = "ActorCriticRMA"
     init_noise_std: float = 1.0
+    min_noise_std: float = 0.05
+    max_noise_std: float = 1.0
     noise_std_type: str = "scalar"
     actor_hidden_dims: list[int] = field(default_factory=lambda: [512, 256, 128])
     critic_hidden_dims: list[int] = field(default_factory=lambda: [512, 256, 128])
@@ -68,7 +70,7 @@ class ParkourRslRlPpoAlgorithmCfg:
     value_loss_coef: float = 1.0
     use_clipped_value_loss: bool = True
     clip_param: float = 0.2
-    entropy_coef: float = 0.01
+    entropy_coef: float = 0.002
     desired_kl: float = 0.01
     num_learning_epochs: int = 5
     num_mini_batches: int = 4

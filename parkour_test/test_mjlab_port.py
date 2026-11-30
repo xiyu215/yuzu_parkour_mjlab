@@ -238,7 +238,7 @@ def test_teacher_reset_raycast_ppo_and_export() -> str:
     assert got == [True, False, False, False], f"PPO timeout mask: {got}"
     assert info["terminal_goal_idx"][:4].tolist() == [0, 0, course.num_goals, course.num_goals]
     waypoint = raw_env.reward_manager.get_term_cfg("reward_waypoint")
-    assert (waypoint.func(raw_env) * waypoint.weight * raw_env.step_dt)[4].item() == 1.0
+    assert abs((waypoint.func(raw_env) * waypoint.weight * raw_env.step_dt)[4].item() - waypoint.weight) < 1e-6
     env.step(torch.zeros(8, 12, device=env.device))
     assert waypoint.func(raw_env)[4].item() == 0.0
     env.reset()

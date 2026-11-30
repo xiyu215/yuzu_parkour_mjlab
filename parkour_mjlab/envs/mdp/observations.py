@@ -66,8 +66,8 @@ class ExtremeParkourObservations(ManagerTermBase):
         if len(env_ids) == 0:
             return
         _, _, yaw = euler_xyz_from_quat(self.asset.data.root_link_quat_w[env_ids])
-        self.delta_yaw[env_ids] = self.parkour_event.target_yaw[env_ids] - wrap_to_pi(yaw)
-        self.delta_next_yaw[env_ids] = self.parkour_event.next_target_yaw[env_ids] - wrap_to_pi(yaw)
+        self.delta_yaw[env_ids] = wrap_to_pi(self.parkour_event.target_yaw[env_ids] - yaw)
+        self.delta_next_yaw[env_ids] = wrap_to_pi(self.parkour_event.next_target_yaw[env_ids] - yaw)
         self.measured_heights[env_ids] = self._get_heights()[env_ids]
 
     def __call__(
@@ -90,8 +90,8 @@ class ExtremeParkourObservations(ManagerTermBase):
         imu_obs = torch.stack((wrap_to_pi(roll), wrap_to_pi(pitch)), dim=1)
 
         if env.common_step_counter % 5 == 0:
-            self.delta_yaw = self.parkour_event.target_yaw - wrap_to_pi(yaw)
-            self.delta_next_yaw = self.parkour_event.next_target_yaw - wrap_to_pi(yaw)
+            self.delta_yaw = wrap_to_pi(self.parkour_event.target_yaw - yaw)
+            self.delta_next_yaw = wrap_to_pi(self.parkour_event.next_target_yaw - yaw)
             self.measured_heights = self._get_heights()
 
         commands = env.command_manager.get_command("base_velocity")
@@ -287,7 +287,7 @@ class obervation_delta_yaw_ok(ManagerTermBase):
         parkour_event: ParkourEvent = self._env.parkour_manager.get_term(self.cfg.params["parkour_name"])
         asset: Entity = self._env.scene["robot"]
         _, _, yaw = euler_xyz_from_quat(asset.data.root_link_quat_w[env_ids])
-        self.delta_yaw[env_ids] = parkour_event.target_yaw[env_ids] - wrap_to_pi(yaw)
+        self.delta_yaw[env_ids] = wrap_to_pi(parkour_event.target_yaw[env_ids] - yaw)
 
     def __call__(
         self,
@@ -300,5 +300,5 @@ class obervation_delta_yaw_ok(ManagerTermBase):
             parkour_event: ParkourEvent = env.parkour_manager.get_term(parkour_name)
             asset: Entity = env.scene[asset_cfg.name]
             _, _, yaw = euler_xyz_from_quat(asset.data.root_link_quat_w)
-            self.delta_yaw = parkour_event.target_yaw - wrap_to_pi(yaw)
+            self.delta_yaw = wrap_to_pi(parkour_event.target_yaw - yaw)
         return (self.delta_yaw < threshold).float().unsqueeze(-1)

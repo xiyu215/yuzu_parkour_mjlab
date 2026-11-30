@@ -198,7 +198,22 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         ),
     }
     if reward_waypoints:
-        terms["reward_waypoint"] = RewardTermCfg(func=rewards.reward_waypoint, weight=1.0)
+        terms["reward_waypoint"] = RewardTermCfg(func=rewards.reward_waypoint, weight=0.4)
+        terms["reward_action_limit"] = RewardTermCfg(
+            func=rewards.reward_action_limit,
+            weight=-0.2,
+            params={"limit": 4.0},
+        )
+        terms["reward_excess_speed"] = RewardTermCfg(
+            func=rewards.reward_excess_speed,
+            weight=-1.0,
+            params={
+                "asset_cfg": SceneEntityCfg("robot"),
+                "parkour_name": "base_parkour",
+                "speed_margin": 0.5,
+                "min_cap": 1.35,
+            },
+        )
     return terms
 
 

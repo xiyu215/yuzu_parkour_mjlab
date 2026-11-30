@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from mjlab.entity import Entity
+from mjlab.utils.lab_api.math import wrap_to_pi
 from mjlab.managers.manager_base import ManagerTermBase
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
@@ -226,7 +227,7 @@ def reward_tracking_yaw(
     asset: Entity = env.scene[asset_cfg.name]
     q = asset.data.root_link_quat_w
     yaw = torch.atan2(2.0 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1.0 - 2.0 * (q[:, 2] ** 2 + q[:, 3] ** 2))
-    return torch.exp(-torch.abs(parkour_event.target_yaw - yaw))
+    return torch.exp(-torch.abs(wrap_to_pi(parkour_event.target_yaw - yaw)))
 
 
 class reward_delta_torques(ManagerTermBase):
@@ -256,3 +257,34 @@ def reward_collision(
     forces = contact_sensor.data.force
     assert forces is not None
     return torch.sum((torch.norm(forces, dim=-1) > 0.1).float(), dim=1)
+
+
+def reward_action_limit(
+    env: ParkourManagerBasedRlEnv,
+    limit: float = 4.0,
+) -> torch.Tensor:
+    """Quadratic penalty on unclipped policy actions exceeding safe range [-limit, limit]."""
+    action_term = env.action_manager.get_term("joint_pos")
+    raw = getattr(action_term, "unclipped_actions", action_term.raw_actions)
+    excess = torch.clamp(torch.abs(raw) - limit, min=0.0)
+    return torch.sum(torch.square(excess), dim=1)
+
+
+def reward_excess_speed(
+    env: ParkourManagerBasedRlEnv,
+    parkour_name: str,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+    speed_margin: float = 0.5,
+    min_cap: float = 1.35,
+) -> torch.Tensor:
+    """Penalizes runaway overspeed above max(command_vel + speed_margin, min_cap) while preserving jump momentum."""
+    asset: Entity = env.scene[asset_cfg.name]
+    parkour_event: ParkourEvent = env.parkour_manager.get_term(parkour_name)
+    target_pos_rel = parkour_event.target_pos_rel
+    target_vel = target_pos_rel / (torch.norm(target_pos_rel, dim=-1, keepdim=True) + 1e-5)
+    cur_vel = asset.data.root_link_lin_vel_w[:, :2]
+    proj_vel = torch.sum(target_vel * cur_vel, dim=-1)
+    command_vel = env.command_manager.get_command("base_velocity")[:, 0]
+    cap = torch.clamp(command_vel + speed_margin, min=min_cap)
+    excess = torch.clamp(proj_vel - cap, min=0.0)
+    return torch.square(excess)

@@ -128,6 +128,20 @@ def unitree_go2_teacher_parkour_env_cfg(
                 sub.noise_range = (0.02, 0.02)
             else:
                 sub.proportion = 0.0
+    else:
+        # Training: allocate more columns to the two hardest terrains (gap & stepping stones)
+        # while keeping 10% flat for clean posture/velocity grounding.
+        train_props = {
+            "parkour_gap": 0.25,
+            "parkour": 0.25,
+            "parkour_step": 0.20,
+            "parkour_hurdle": 0.20,
+            "parkour_flat": 0.10,
+            "parkour_demo": 0.0,
+        }
+        for key, sub in terrain_gen.sub_terrains.items():
+            if key in train_props:
+                sub.proportion = train_props[key]
 
     scene_cfg = SceneCfg(
         num_envs=num_envs,
