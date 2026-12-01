@@ -58,7 +58,7 @@ def make_extreme_parkour_terrains_cfg(
             "parkour_step": ExtremeParkourStepTerrainCfg(
                 proportion=0.2,
                 apply_roughness=True,
-                x_range=(0.3, 1.5),
+                x_range=(0.8, 1.5),
                 half_valid_width=(0.5, 1.0),
                 step_height="0.1 + 0.35*difficulty",
             ),

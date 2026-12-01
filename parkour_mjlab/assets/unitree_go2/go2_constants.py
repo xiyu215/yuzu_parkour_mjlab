@@ -70,6 +70,13 @@ def get_spec() -> mujoco.MjSpec:
         d = spec.find_default(cls_name)
         if d is not None:
             d.geom.margin = 0.0
+    # Clear XML passive joint damping (go2.xml sets damping="2") so it does not stack on ParkourDcMotor kd=1.0.
+    d_go2 = spec.find_default("go2")
+    if d_go2 is not None:
+        d_go2.joint.damping = [0.0, 0.0, 0.0]
+    for jnt in spec.joints:
+        if jnt.type != mujoco.mjtJoint.mjJNT_FREE:
+            jnt.damping = [0.0, 0.0, 0.0]
 
     # Add named foot sites on each calf body for exact 3D foot position queries
     # (used by reward_feet_edge), and give explicit names to unnamed collision geoms

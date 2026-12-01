@@ -28,7 +28,7 @@ class ExtremeParkourRoughTerrainCfg(ParkourSubTerrainBaseCfg):
 class ExtremeParkourGapTerrainCfg(ExtremeParkourRoughTerrainCfg):
     terrain_func: Callable[..., Any] | None = extreme_parkour_terrains.parkour_gap_terrain
     gap_size: str = "0.1 + 0.7*difficulty"
-    gap_depth: tuple[float, float] = (0.2, 1.0)
+    gap_depth: tuple[float, float] = (0.8, 1.2)
 
 
 @dataclass
@@ -47,7 +47,7 @@ class ExtremeParkourStepTerrainCfg(ExtremeParkourRoughTerrainCfg):
 @dataclass
 class ExtremeParkourTerrainCfg(ExtremeParkourRoughTerrainCfg):
     terrain_func: Callable[..., Any] | None = extreme_parkour_terrains.parkour_terrain
-    pit_depth: tuple[float, float] = (0.2, 1.0)
+    pit_depth: tuple[float, float] = (0.8, 1.2)
     stone_width: float = 1.0
     last_stone_len: float = 1.6
     x_range: str = "-0.1, 0.1+0.3*difficulty"

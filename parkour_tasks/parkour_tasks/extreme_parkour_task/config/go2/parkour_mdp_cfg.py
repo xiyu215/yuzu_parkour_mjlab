@@ -214,7 +214,7 @@ def make_teacher_rewards_cfg(*, reward_waypoints: bool = False) -> dict[str, Rew
         terms["reward_action_limit"] = RewardTermCfg(
             func=rewards.reward_action_limit,
             weight=-0.05,
-            params={"limit": 4.7},
+            params={"limit": 5.3},
         )
         terms["reward_excess_speed"] = RewardTermCfg(
             func=rewards.reward_excess_speed,
@@ -355,6 +355,6 @@ def make_actions_cfg(
             delay_update_global_steps=24 * 8000,
             history_length=history_length,
             use_delay=use_delay,
-            clip={".*": (-4.8, 4.8)},
+            clip={".*": (-5.5, 5.5)},
         )
     }
