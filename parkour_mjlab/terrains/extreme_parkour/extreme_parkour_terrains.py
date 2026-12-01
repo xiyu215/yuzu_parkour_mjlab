@@ -89,7 +89,7 @@ def parkour_gap_terrain(
         dis_x += rand_x
         rand_y = np.random.randint(dis_y_min, max(dis_y_max, dis_y_min + 1))
         if not cfg.apply_flat:
-            height_field_raw[max(dis_x - gap_size // 2, 0) : dis_x + gap_size // 2, :] = gap_depth
+            height_field_raw[max(dis_x - gap_size // 2, 0) : dis_x + (gap_size - gap_size // 2), :] = gap_depth
         height_field_raw[last_dis_x:dis_x, : max(mid_y + rand_y - half_valid_width, 0)] = gap_depth
         height_field_raw[last_dis_x:dis_x, mid_y + rand_y + half_valid_width :] = gap_depth
         last_dis_x = dis_x
