@@ -114,7 +114,8 @@ def parkour_field_to_hfield(func: Callable) -> Callable:
             ncol=norm_elev_t.shape[1],
             userdata=norm_elev_t.flatten().tolist(),
         )
-        material_name = color_by_height(spec, norm_elev_t, unique_id, phys_t)
+        # Pre-flip Y so mjlab color_by_height()'s internal np.flipud aligns with Viser hfield UVs.
+        material_name = color_by_height(spec, norm_elev_t, unique_id, np.ascontiguousarray(np.flipud(phys_t)))
         body = spec.body("terrain")
         hfield_geom = body.add_geom(
             type=mujoco.mjtGeom.mjGEOM_HFIELD,
