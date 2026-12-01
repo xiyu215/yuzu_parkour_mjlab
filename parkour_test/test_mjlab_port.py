@@ -318,8 +318,10 @@ def test_student_camera_dr_distillation_and_export(teacher_ckpt: str) -> None:
     env_cfg.scene.terrain.terrain_generator.num_rows = 2
     env_cfg.scene.terrain.terrain_generator.num_cols = 5
 
-    # Verify camera DR is enabled and configured cleanly.
+    # Verify camera DR is enabled and student training cfg aligns with v4 teacher.
     assert "random_camera_position" in env_cfg.events
+    assert env_cfg.scene.terrain.terrain_generator.sub_terrains["parkour_demo"].proportion == 0.0
+    assert env_cfg.commands["base_velocity"].ranges.lin_vel_x == (0.3, 1.0)
 
     raw_env = ParkourManagerBasedRlEnv(cfg=env_cfg, device="cuda:0")
     env = ParkourRslRlVecEnvWrapper(raw_env)
@@ -372,19 +374,53 @@ def test_student_camera_dr_distillation_and_export(teacher_ckpt: str) -> None:
     # Sky pixels at top of frame must map to far (+0.5), NOT near (-0.5)!
     assert top_row_mean > 0.2, f"Sky pixels mis-mapped as near obstacle! top_row_mean={top_row_mean}"
 
+    # Regression 5: obervation_delta_yaw_ok must be symmetric via abs(delta_yaw) < threshold.
+    yaw_term = raw_env.observation_manager._group_obs_term_cfgs["delta_yaw_ok"][0].func
+    saved_yaw = yaw_term.delta_yaw.clone()
+    saved_step = raw_env.common_step_counter
+    try:
+        raw_env.common_step_counter = 1  # avoid recomputing delta_yaw from robot pose
+        yaw_term.delta_yaw = torch.tensor(
+            [-3.0, -0.61, -0.59, 0.0, 0.59, 0.61, 2.5, -1.5], device=raw_env.device
+        )
+        ok = yaw_term(raw_env, parkour_name="base_parkour", threshold=0.6).squeeze(-1)
+        expected = torch.tensor([0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0], device=raw_env.device)
+        assert torch.equal(ok, expected), f"delta_yaw_ok asymmetric: got {ok.tolist()}, expected {expected.tolist()}"
+    finally:
+        yaw_term.delta_yaw = saved_yaw
+        raw_env.common_step_counter = saved_step
+    print("  [PASS] Regression 5: obervation_delta_yaw_ok symmetric abs() check")
+
     # Run 1 distillation iteration (learn_vision) loading Teacher checkpoint!
     rl_cfg.depth_encoder.num_steps_per_env = 6
     rl_cfg.max_iterations = 1
     rl_cfg.save_interval = 1
     with tempfile.TemporaryDirectory(prefix="yuzu_mjlab_student_") as tmpdir:
         runner = OnPolicyRunnerWithExtractor(env, rl_cfg.to_dict(), log_dir=tmpdir, device="cuda:0")
+        # Regression 6: depth_encoder_cfg not mutated by pop() and hidden_dims respected.
+        assert "backbone_class_name" in runner.depth_encoder_cfg
+        assert "encoder_class_name" in runner.depth_encoder_cfg
+        assert runner.alg.depth_encoder.recurrent_size == rl_cfg.depth_encoder.hidden_dims
         runner.load(teacher_ckpt, load_optimizer=False)
+        assert runner.current_learning_iteration == 0
         env.episode_length_buf[0] = raw_env.max_episode_length - rl_cfg.depth_encoder.num_steps_per_env
         runner.learn(num_learning_iterations=1, init_at_random_ep_len=False)
         hidden = runner.alg.depth_encoder.hidden_states
         assert hidden[:, 0].count_nonzero() == 0, "New student episode inherited visual memory"
         assert hidden[:, 1].count_nonzero() > 0, "Ongoing student episode lost its visual memory"
-        print("  [PASS] Visual memory resets per episode")
+        # Regression 7: log_vision counts depth_encoder num_steps_per_env (6), not PPO's 24.
+        assert runner.tot_timesteps == 6 * 8, f"Expected tot_timesteps=48, got {runner.tot_timesteps}"
+        # Regression 8: depth_encoder gradients are clipped by update_depth_actor.
+        enc_grad_norm = torch.sqrt(
+            sum(p.grad.detach().pow(2).sum() for p in runner.alg.depth_encoder.parameters() if p.grad is not None)
+        ).item()
+        assert enc_grad_norm <= runner.alg.max_grad_norm + 1e-3, (
+            f"depth_encoder grad norm {enc_grad_norm} exceeded max_grad_norm {runner.alg.max_grad_norm}"
+        )
+        # Regression 9: get_inference_depth_policy sets depth_actor to eval().
+        runner.get_inference_depth_policy(device="cuda:0")
+        assert not runner.alg.depth_actor.training
+        print("  [PASS] Visual memory resets, timesteps, grad clipping & eval mode verified")
 
         p_path, d_path = export_deploy_policy_as_jit(
             runner.alg.depth_actor,

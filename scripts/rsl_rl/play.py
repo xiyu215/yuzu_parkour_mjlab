@@ -106,8 +106,8 @@ def main() -> None:
                     obs_prop_depth = obs[:, :num_prop].clone()
                     obs_prop_depth[:, 6:8] = 0.0
                     depth_prediction = depth_encoder(depth_cam, obs_prop_depth)
-                obs[:, priv_start:priv_end] = estimator.inference(obs[:, :num_prop])
                 obs[:, 6:8] = 1.5 * depth_prediction[:, -2:]
+                obs[:, priv_start:priv_end] = estimator.inference(obs[:, :num_prop])
                 return runner.alg.depth_actor(
                     runner.obs_normalizer(obs),
                     hist_encoding=True,

@@ -360,12 +360,19 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
             else:
                 raise ValueError("Logger type not found. Please choose 'neptune', 'wandb' or 'tensorboard'.")
 
+        if init_at_random_ep_len:
+            self.env.episode_length_buf = torch.randint_like(
+                self.env.episode_length_buf, high=int(self.env.max_episode_length)
+            )
+
         obs, extras = self.env.get_observations()
         additional_obs = {}
         additional_obs["delta_yaw_ok"] = extras['observations']['delta_yaw_ok'].to(self.device).reshape(-1).bool()
         additional_obs["depth_camera"] = extras["observations"]['depth_camera'].to(self.device)
         obs = obs.to(self.device)
 
+        self.alg.policy.eval()
+        self.alg.estimator.eval()
         self.alg.depth_encoder.train()
         self.alg.depth_actor.train()
 
@@ -381,7 +388,9 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
 
         start_iter = self.current_learning_iteration
         tot_iter = self.current_learning_iteration + num_learning_iterations
-        num_pretrain_iter = 0
+        num_pretrain_iter = 10
+        priv_start = self.alg.num_prop + self.alg.num_scan
+        priv_end = priv_start + self.alg.priv_states_dim
         depth_latent_and_yaw = None
         for it in range(start_iter, tot_iter):
             start = time.time()
@@ -397,10 +406,14 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
                 depth_latent = depth_latent_and_yaw[:, :-2]
                 yaw = 1.5 * depth_latent_and_yaw[:, -2:]
                 with torch.no_grad():
-                    actions_teacher = self.alg.policy.act_inference(obs, hist_encoding=True, scandots_latent=None)
+                    obs_teacher = obs.clone()
+                    obs_teacher[:, priv_start:priv_end] = self.alg.estimator.inference(obs_teacher[:, :self.alg.num_prop])
+                    actions_teacher = self.alg.policy.act_inference(obs_teacher, hist_encoding=True, scandots_latent=None)
                     delta_yaw_ok_buffer.append(torch.nonzero(additional_obs["delta_yaw_ok"]).size(0) / additional_obs["delta_yaw_ok"].numel())
-                obs[additional_obs["delta_yaw_ok"], 6:8] = yaw.detach()[additional_obs["delta_yaw_ok"]]
-                actions_student = self.alg.depth_actor(obs, hist_encoding=True, scandots_latent=depth_latent)
+                obs_student = obs.clone()
+                obs_student[additional_obs["delta_yaw_ok"], 6:8] = yaw.detach()[additional_obs["delta_yaw_ok"]]
+                obs_student[:, priv_start:priv_end] = self.alg.estimator.inference(obs_student[:, :self.alg.num_prop])
+                actions_student = self.alg.depth_actor(obs_student, hist_encoding=True, scandots_latent=depth_latent)
                 actions_buffer.append(actions_teacher.detach() - actions_student)
                 
                 if it < num_pretrain_iter:
@@ -414,8 +427,8 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
                     # Move to device
                     obs, dones = (obs.to(self.device), dones.to(self.device))
                 depth_latent_and_yaw = self.alg.depth_encoder.reset_episodes(dones, depth_latent_and_yaw)
-                additional_obs['delta_yaw_ok'] = infos["observations"]['delta_yaw_ok'].reshape(-1).bool()
-                additional_obs['depth_camera'] = infos["observations"]['depth_camera']
+                additional_obs['delta_yaw_ok'] = infos["observations"]['delta_yaw_ok'].to(self.device).reshape(-1).bool()
+                additional_obs['depth_camera'] = infos["observations"]['depth_camera'].to(self.device)
                 # perform normalization
                 obs = self.obs_normalizer(obs)
                 if self.log_dir is not None:
@@ -533,7 +546,8 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
 
     def log_vision(self, locs, width=80, pad=35):
         
-        collection_size = self.num_steps_per_env * self.env.num_envs * self.gpu_world_size
+        steps_per_env = self.depth_encoder_cfg["num_steps_per_env"]
+        collection_size = steps_per_env * self.env.num_envs * self.gpu_world_size
         # Update total time-steps and time
         self.tot_timesteps += collection_size
         self.tot_time += locs["collection_time"] + locs["learn_time"]
@@ -541,45 +555,49 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
 
         ep_string = ""
         if locs["ep_infos"]:
-            for key in locs["ep_infos"][0]:
-                infotensor = torch.tensor([], device=self.device)
+            keys = sorted({key for info in locs["ep_infos"] for key in info})
+            for key in keys:
+                vals = []
                 for ep_info in locs["ep_infos"]:
-                    # handle scalar and zero dimensional tensor infos
                     if key not in ep_info:
                         continue
-                    if not isinstance(ep_info[key], torch.Tensor):
-                        ep_info[key] = torch.Tensor([ep_info[key]])
-                    if len(ep_info[key].shape) == 0:
-                        ep_info[key] = ep_info[key].unsqueeze(0)
-                    infotensor = torch.cat((infotensor, ep_info[key].to(self.device)))
-                value = torch.mean(infotensor)
-                # log to logger and terminal
-                if "/" in key:
-                    self.writer.add_scalar(key, value, locs["it"])
-                    ep_string += f"""{f'{key}:':>{pad}} {value:.4f}\n"""
-                else:
-                    self.writer.add_scalar("Episode/" + key, value, locs["it"])
-                    ep_string += f"""{f'Mean episode {key}:':>{pad}} {value:.4f}\n"""
+                    v = ep_info[key]
+                    if not isinstance(v, torch.Tensor):
+                        v = torch.tensor([float(v)], device=self.device)
+                    elif v.ndim == 0:
+                        v = v.unsqueeze(0)
+                    vals.append(v.to(self.device, dtype=torch.float32).reshape(-1))
+                if vals:
+                    value = torch.mean(torch.cat(vals)).item()
+                    # log to logger and terminal
+                    if "/" in key:
+                        if self.writer is not None:
+                            self.writer.add_scalar(key, value, locs["it"])
+                        ep_string += f"""{f'{key}:':>{pad}} {value:.4f}\n"""
+                    else:
+                        if self.writer is not None:
+                            self.writer.add_scalar("Episode/" + key, value, locs["it"])
+                        ep_string += f"""{f'Mean episode {key}:':>{pad}} {value:.4f}\n"""
         
-        fps = int(collection_size / (locs["collection_time"] + locs["learn_time"]))
+        fps = int(collection_size / max(locs["collection_time"] + locs["learn_time"], 1e-6))
 
         # -- Losses
-        for key, value in locs["loss_dict"].items():
-            self.writer.add_scalar(f"Loss_depth/{key}", value, locs["it"])
-        self.writer.add_scalar("Loss/learning_rate", self.alg.learning_rate, locs["it"])
-        self.writer.add_scalar('Loss_depth/delta_yaw_ok_percent', locs['delta_yaw_ok_percentage'], locs["it"]) 
+        if self.writer is not None:
+            for key, value in locs["loss_dict"].items():
+                self.writer.add_scalar(f"Loss_depth/{key}", value, locs["it"])
+            self.writer.add_scalar("Loss/learning_rate", self.alg.learning_rate, locs["it"])
+            self.writer.add_scalar('Loss_depth/delta_yaw_ok_percent', locs['delta_yaw_ok_percentage'], locs["it"])
 
+            self.writer.add_scalar("Perf/total_fps", fps, locs["it"])
+            self.writer.add_scalar("Perf/collection time", locs["collection_time"], locs["it"])
+            self.writer.add_scalar("Perf/learning_time", locs["learn_time"], locs["it"])
 
-        self.writer.add_scalar("Perf/total_fps", fps, locs["it"])
-        self.writer.add_scalar("Perf/collection time", locs["collection_time"], locs["it"])
-        self.writer.add_scalar("Perf/learning_time", locs["learn_time"], locs["it"])
-
-        if len(locs["lenbuffer"]) > 0:
-            self.writer.add_scalar("Train/mean_episode_length", statistics.mean(locs["lenbuffer"]), locs["it"])
-            if self.logger_type != "wandb":  # wandb does not support non-integer x-axis logging
-                self.writer.add_scalar(
-                    "Train/mean_episode_length/time", statistics.mean(locs["lenbuffer"]), self.tot_time
-                )
+            if len(locs["lenbuffer"]) > 0:
+                self.writer.add_scalar("Train/mean_episode_length", statistics.mean(locs["lenbuffer"]), locs["it"])
+                if self.logger_type != "wandb":  # wandb does not support non-integer x-axis logging
+                    self.writer.add_scalar(
+                        "Train/mean_episode_length/time", statistics.mean(locs["lenbuffer"]), self.tot_time
+                    )
         str = f" \033[1m Learning iteration {locs['it']}/{locs['tot_iter']} \033[0m "
 
         if len(locs["lenbuffer"]) > 0:
@@ -588,6 +606,7 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
                 f"""{str.center(width, ' ')}\n\n"""
                 f"""{'Computation:':>{pad}} {fps:.0f} steps/s (collection: {locs[
                     'collection_time']:.3f}s, learning {locs['learn_time']:.3f}s)\n"""
+                f"""{'Delta yaw ok percentage:':>{pad}} {locs['delta_yaw_ok_percentage']:.4f}\n"""
             )
             # -- Losses
             for key, value in locs["loss_dict"].items():
@@ -715,11 +734,14 @@ class OnPolicyRunnerWithExtractor(OnPolicyRunner):
 
     def get_inference_depth_policy(self, device=None):
         self.eval_mode()  # switch to evaluation mode (dropout for example)
+        self.alg.depth_actor.eval()
         if device is not None:
             self.alg.depth_actor.to(device)
         policy = self.alg.depth_actor
         if self.cfg["empirical_normalization"]:
             if device is not None:
                 self.obs_normalizer.to(device)
-            policy = lambda x: self.alg.depth_actor(self.obs_normalizer(x))  # noqa: E731
+            policy = lambda x, hist_encoding=True, scandots_latent=None: self.alg.depth_actor(
+                self.obs_normalizer(x), hist_encoding=hist_encoding, scandots_latent=scandots_latent
+            )  # noqa: E731
         return policy

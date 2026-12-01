@@ -41,19 +41,20 @@ class DistillationWithExtractor():
 
         self.rnd = None  # TODO: remove when runner has a proper base class
 
-        depth_backbone_class = eval(depth_encoder_cfg.pop("backbone_class_name"))
-        depth_backbone : DepthOnlyFCBackbone58x87 = depth_backbone_class( 
-            policy_cfg["scan_encoder_dims"][-1], depth_encoder_cfg["hidden_dims"],
+        depth_cfg = dict(depth_encoder_cfg)
+        depth_backbone_class = eval(depth_cfg.pop("backbone_class_name"))
+        depth_backbone : DepthOnlyFCBackbone58x87 = depth_backbone_class(
+            policy_cfg["scan_encoder_dims"][-1], num_frames=1,
         )
-        depth_encoder_class = eval(depth_encoder_cfg.pop("encoder_class_name"))
-        depth_encoder: RecurrentDepthBackbone = depth_encoder_class(depth_backbone, depth_encoder_cfg).to(device)
-        depth_actor: ActorCriticRMA = deepcopy(policy.actor)
-        self.learning_rate = depth_encoder_cfg["learning_rate"]
+        depth_encoder_class = eval(depth_cfg.pop("encoder_class_name"))
+        depth_encoder: RecurrentDepthBackbone = depth_encoder_class(depth_backbone, depth_cfg).to(device)
+        depth_actor: nn.Module = deepcopy(policy.actor)
+        self.learning_rate = depth_cfg["learning_rate"]
         self.max_grad_norm = max_grad_norm
         self.depth_encoder = depth_encoder
-        self.depth_encoder_cfg = depth_encoder_cfg
+        self.depth_encoder_cfg = depth_cfg
         self.depth_actor = depth_actor
-        self.depth_actor_optimizer = optim.Adam([*self.depth_actor.parameters(), *self.depth_encoder.parameters()], lr=depth_encoder_cfg["learning_rate"])
+        self.depth_actor_optimizer = optim.Adam([*self.depth_actor.parameters(), *self.depth_encoder.parameters()], lr=depth_cfg["learning_rate"])
 
     def update_depth_actor(self, actions_buffer, yaws_buffer):
         depth_actor_loss = (actions_buffer).norm(p=2, dim=1).mean()
@@ -62,7 +63,10 @@ class DistillationWithExtractor():
         loss = depth_actor_loss + yaw_loss
         self.depth_actor_optimizer.zero_grad()
         loss.backward()
-        nn.utils.clip_grad_norm_(self.depth_actor.parameters(), self.max_grad_norm)
+        nn.utils.clip_grad_norm_(
+            [*self.depth_actor.parameters(), *self.depth_encoder.parameters()],
+            self.max_grad_norm,
+        )
         self.depth_actor_optimizer.step()
         loss_dict = {
             "depth_actor_loss": depth_actor_loss.item(),

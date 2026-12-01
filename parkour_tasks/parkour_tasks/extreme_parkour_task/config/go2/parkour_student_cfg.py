@@ -64,14 +64,18 @@ def unitree_go2_student_parkour_env_cfg(
                 sub.proportion = 0.25
                 sub.noise_range = (0.02, 0.02)
         else:
-            if key == "parkour_demo":
-                sub.proportion = 0.15
-            elif key == "parkour_flat":
-                sub.proportion = 0.05
-            else:
-                sub.proportion = 0.2
-                if key != "parkour":
-                    sub.y_range = (-0.1, 0.1)
+            train_props = {
+                "parkour_gap": 0.25,
+                "parkour": 0.20,
+                "parkour_step": 0.20,
+                "parkour_hurdle": 0.20,
+                "parkour_flat": 0.15,
+                "parkour_demo": 0.0,
+            }
+            if key in train_props:
+                sub.proportion = train_props[key]
+            if key != "parkour":
+                sub.y_range = (-0.1, 0.1)
 
     # Wrap the depth_camera defined on robot/base in go2_constants.py so dr.cam_quat works natively.
     depth_camera = CameraSensorCfg(
@@ -102,6 +106,8 @@ def unitree_go2_student_parkour_env_cfg(
     commands = make_commands_cfg()
     if eval_mode or play:
         commands["base_velocity"].resampling_time_range = (60.0, 60.0)
+    else:
+        commands["base_velocity"].ranges.lin_vel_x = (0.3, 1.0)
 
     return ParkourManagerBasedRlEnvCfg(
         decimation=10,

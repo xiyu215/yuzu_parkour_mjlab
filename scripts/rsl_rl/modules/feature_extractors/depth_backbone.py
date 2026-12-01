@@ -49,14 +49,14 @@ class RecurrentDepthBackbone(nn.Module):
                                         activation,
                                         nn.Linear(128, 32)
                                     )
-        self.recurrent_size = 512
+        self.recurrent_size = int(depth_cfg.get("hidden_dims", 512))
             
-        self.rnn = nn.GRU(input_size=32, hidden_size=512, batch_first=True)
+        self.rnn = nn.GRU(input_size=32, hidden_size=self.recurrent_size, batch_first=True)
         self.output_mlp = nn.Sequential(
-                                nn.Linear(512, 32+2),
+                                nn.Linear(self.recurrent_size, 32+2),
                                 last_activation
                             )
-        self.hidden_states = torch.zeros(1, 0, 512)
+        self.hidden_states = torch.zeros(1, 0, self.recurrent_size)
         self.rnn.flatten_parameters()
 
     def forward(self, depth_image, proprioception):

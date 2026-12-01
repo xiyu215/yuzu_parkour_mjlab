@@ -301,4 +301,4 @@ class obervation_delta_yaw_ok(ManagerTermBase):
             asset: Entity = env.scene[asset_cfg.name]
             _, _, yaw = euler_xyz_from_quat(asset.data.root_link_quat_w)
             self.delta_yaw = wrap_to_pi(parkour_event.target_yaw - yaw)
-        return (self.delta_yaw < threshold).float().unsqueeze(-1)
+        return (torch.abs(self.delta_yaw) < threshold).float().unsqueeze(-1)
